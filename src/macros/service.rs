@@ -20,25 +20,32 @@
 /// - **Per-route middleware**: `[filter1, filter2] => handler` for route-specific filters
 /// - **Path parameter extraction**: Automatically extracts path parameters to pass to handlers
 ///
+/// # Syntax
+///
+/// ```text
+/// service! {
+///     [with(mw1, mw2, ...);]
+///
+///     [METHOD] path_segments [=> [mw1, mw2, ...]] => handler,
+///     ...
+/// }
+/// ```
+///
+/// - `METHOD` is one of: `GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD`, `OPTIONS`
+/// - `path_segments` use the same syntax as `path!`: `"literal"` or `Type` for params
+/// - Middleware filters are combined with `.and()` in declaration order
+/// - Handler receives: `(path_params..., global_values..., route_values...)`
+/// - Handler is attached with `.then()`, so it can be an async fn or closure
+///
 /// # Example
 ///
 /// ```
 /// use warp::Filter;
 ///
-/// // Handlers
-/// async fn list_users() -> &'static str {
-///     "users list"
-/// }
+/// async fn list_users() -> &'static str { "users list" }
+/// async fn get_user(id: u32) -> String { format!("user {}", id) }
+/// async fn create_user(name: String) -> String { format!("created: {}", name) }
 ///
-/// async fn get_user(id: u32) -> String {
-///     format!("user {}", id)
-/// }
-///
-/// async fn create_user(name: String) -> String {
-///     format!("created: {}", name)
-/// }
-///
-/// // Middleware examples (replace with real filters)
 /// fn auth() -> impl warp::Filter<Extract = (), Error = warp::Rejection> + Copy {
 ///     warp::any().and_then(|| async { Ok::<(), warp::Rejection>(()) }).untuple_one()
 /// }
@@ -48,20 +55,18 @@
 /// }
 ///
 /// let routes = warp::service! {
-///     // Global middleware applied to all routes
 ///     with(log());
 ///
 ///     GET "users" => list_users,
 ///     GET "users" / u32 => get_user,
-///     POST "users" => [auth()] => [warp::body::json()] => create_user,
+///     POST "users" => [auth(), warp::body::json()] => create_user,
 /// };
 /// ```
 ///
-/// The equivalent code without the macro would be:
+/// The equivalent code without the macro:
 ///
 /// ```
 /// use warp::Filter;
-///
 /// # async fn list_users() -> &'static str { "users list" }
 /// # async fn get_user(id: u32) -> String { format!("user {}", id) }
 /// # async fn create_user(name: String) -> String { format!("created: {}", name) }
@@ -83,8 +88,8 @@
 ///     .or(warp::path!("users")
 ///         .and(log())
 ///         .and(auth())
-///         .and(warp::post())
 ///         .and(warp::body::json())
+///         .and(warp::post())
 ///         .then(create_user));
 /// ```
 ///
@@ -92,7 +97,7 @@
 #[macro_export]
 macro_rules! service {
     ($($tokens:tt)*) => ({
-        $crate::__svc!(@main [] [] $($tokens)*)
+        $crate::__svc!(@main [] $($tokens)*)
     });
 }
 
@@ -100,107 +105,113 @@ macro_rules! service {
 #[macro_export]
 macro_rules! __svc {
     // ============================================
-    // Main entry: parse global middleware first
+    // Global middleware: with(mw1, mw2, ...);
     // ============================================
-    (@main [$($global:expr),*] [] with($($mw:expr),* $(,)?); $($rest:tt)*) => {
-        $crate::__svc!(@main [$($global),* $($mw),*] [] $($rest)*)
+    (@main [$($global:expr),*] with($($mw:expr),* $(,)?); $($rest:tt)*) => {
+        $crate::__svc!(@main [$($global),* $($mw),*] $($rest)*)
     };
 
-    // After global middleware, parse routes one by one
-    (@main [$($global:expr),*] [] $($rest:tt)*) => {
-        $crate::__svc!(@route [$($global),*] [] $($rest)*)
+    // After global middleware (or none), start parsing routes
+    (@main [$($global:expr),*] $($rest:tt)*) => {
+        $crate::__svc!(@route [$($global),*] $($rest)*)
     };
 
     // ============================================
-    // Parse a single route: start with HTTP method or path
+    // HTTP method parsing
     // ============================================
-
-    // HTTP methods
-    (@route [$($global:expr),*] [] GET $($rest:tt)*) => {
+    (@route [$($global:expr),*] GET $($rest:tt)*) => {
         $crate::__svc!(@path [$($global),*] [warp::get()] [] $($rest)*)
     };
-    (@route [$($global:expr),*] [] POST $($rest:tt)*) => {
+    (@route [$($global:expr),*] POST $($rest:tt)*) => {
         $crate::__svc!(@path [$($global),*] [warp::post()] [] $($rest)*)
     };
-    (@route [$($global:expr),*] [] PUT $($rest:tt)*) => {
+    (@route [$($global:expr),*] PUT $($rest:tt)*) => {
         $crate::__svc!(@path [$($global),*] [warp::put()] [] $($rest)*)
     };
-    (@route [$($global:expr),*] [] DELETE $($rest:tt)*) => {
+    (@route [$($global:expr),*] DELETE $($rest:tt)*) => {
         $crate::__svc!(@path [$($global),*] [warp::delete()] [] $($rest)*)
     };
-    (@route [$($global:expr),*] [] PATCH $($rest:tt)*) => {
+    (@route [$($global:expr),*] PATCH $($rest:tt)*) => {
         $crate::__svc!(@path [$($global),*] [warp::patch()] [] $($rest)*)
     };
-    (@route [$($global:expr),*] [] HEAD $($rest:tt)*) => {
+    (@route [$($global:expr),*] HEAD $($rest:tt)*) => {
         $crate::__svc!(@path [$($global),*] [warp::head()] [] $($rest)*)
     };
-    (@route [$($global:expr),*] [] OPTIONS $($rest:tt)*) => {
+    (@route [$($global:expr),*] OPTIONS $($rest:tt)*) => {
         $crate::__svc!(@path [$($global),*] [warp::options()] [] $($rest)*)
     };
 
-    // No HTTP method, start with path
-    (@route [$($global:expr),*] [] $first:tt $($rest:tt)*) => {
+    // No HTTP method - first token is path start
+    (@route [$($global:expr),*] $first:tt $($rest:tt)*) => {
         $crate::__svc!(@path [$($global),*] [] [$first] $($rest)*)
     };
 
     // ============================================
-    // Parse path: collect tokens until =>
+    // Path parsing: collect tokens until =>
     // ============================================
 
-    // Found =>, now check what comes next: [mw] => handler or just handler
+    // Found =>, check what follows: [mw...] => handler, or just handler
     (@path [$($global:expr),*] [$($method:expr)?] [$($path:tt)*] => $($rest:tt)*) => {
-        $crate::__svc!(@after_arrow [$($global),*] [$($method)?] [$($path)*] $($rest)*)
+        $crate::__svc!(@handler [$($global),*] [$($method)?] [$($path)*] [] $($rest)*)
     };
 
-    // Collect path tokens
+    // Collect path token
     (@path [$($global:expr),*] [$($method:expr)?] [$($path:tt)*] $tok:tt $($rest:tt)*) => {
         $crate::__svc!(@path [$($global),*] [$($method)?] [$($path)* $tok] $($rest)*)
     };
 
     // ============================================
-    // After first =>: collect middleware chains and handler
-    // Supports: [mw1, mw2] => [mw3] => handler
+    // Handler parsing: [mw1, mw2] => handler, or just handler
     // ============================================
 
-    // Entry point: start with empty middleware accumulator
-    (@after_arrow [$($global:expr),*] [$($method:expr)?] [$($path:tt)*] $($rest:tt)*) => {
-        $crate::__svc!(@collect_mw [$($global),*] [$($method)?] [$($path)*] [] $($rest)*)
-    };
-
-    // Recursively collect middleware: [mw1, mw2] => more
-    (@collect_mw [$($global:expr),*] [$($method:expr)?] [$($path:tt)*] [$($mw:expr),*]
-        [$($new_mw:expr),* $(,)?] => $($rest:tt)*) => {
-        $crate::__svc!(@collect_mw [$($global),*] [$($method)?] [$($path)*] [$($mw),* $($new_mw),*] $($rest)*)
-    };
-
-    // Found handler, more routes follow (comma + at least one token)
-    (@collect_mw [$($global:expr),*] [$($method:expr)?] [$($path:tt)*] [$($mw:expr),*]
-        $handler:expr, $first:tt $($rest:tt)*) => {{
-        let this = $crate::__svc!(@build_one [$($global),*] [$($method)?] [$($path)*] [$($mw),*] $handler);
-        let rest = $crate::__svc!(@main [$($global),*] [] $first $($rest)*);
+    // Per-route middleware: [mw1, mw2, ...] => handler (has more routes after comma)
+    (@handler [$($global:expr),*] [$($method:expr)?] [$($path:tt)*] []
+        [$($mw:expr),* $(,)?] => $handler:expr, $first:tt $($rest:tt)*) => {{
+        let this = $crate::__svc!(@build [$($global),*] [$($method)?] [$($path)*] [$($mw),*] $handler);
+        let rest = $crate::__svc!(@main [$($global),*] $first $($rest)*);
         $crate::Filter::or(this, rest)
     }};
 
-    // Found handler, last route (trailing comma)
-    (@collect_mw [$($global:expr),*] [$($method:expr)?] [$($path:tt)*] [$($mw:expr),*]
+    // Per-route middleware: [mw1, mw2, ...] => handler (trailing comma)
+    (@handler [$($global:expr),*] [$($method:expr)?] [$($path:tt)*] []
+        [$($mw:expr),* $(,)?] => $handler:expr,) => {
+        $crate::__svc!(@build [$($global),*] [$($method)?] [$($path)*] [$($mw),*] $handler)
+    };
+
+    // Per-route middleware: [mw1, mw2, ...] => handler (no comma)
+    (@handler [$($global:expr),*] [$($method:expr)?] [$($path:tt)*] []
+        [$($mw:expr),* $(,)?] => $handler:expr) => {
+        $crate::__svc!(@build [$($global),*] [$($method)?] [$($path)*] [$($mw),*] $handler)
+    };
+
+    // Direct handler (has more routes after comma)
+    (@handler [$($global:expr),*] [$($method:expr)?] [$($path:tt)*] []
+        $handler:expr, $first:tt $($rest:tt)*) => {{
+        let this = $crate::__svc!(@build [$($global),*] [$($method)?] [$($path)*] [] $handler);
+        let rest = $crate::__svc!(@main [$($global),*] $first $($rest)*);
+        $crate::Filter::or(this, rest)
+    }};
+
+    // Direct handler (trailing comma)
+    (@handler [$($global:expr),*] [$($method:expr)?] [$($path:tt)*] []
         $handler:expr,) => {
-        $crate::__svc!(@build_one [$($global),*] [$($method)?] [$($path)*] [$($mw),*] $handler)
+        $crate::__svc!(@build [$($global),*] [$($method)?] [$($path)*] [] $handler)
     };
 
-    // Found handler, last route (no comma)
-    (@collect_mw [$($global:expr),*] [$($method:expr)?] [$($path:tt)*] [$($mw:expr),*]
+    // Direct handler (no comma)
+    (@handler [$($global:expr),*] [$($method:expr)?] [$($path:tt)*] []
         $handler:expr) => {
-        $crate::__svc!(@build_one [$($global),*] [$($method)?] [$($path)*] [$($mw),*] $handler)
+        $crate::__svc!(@build [$($global),*] [$($method)?] [$($path)*] [] $handler)
     };
 
     // ============================================
-    // Build a single route
+    // Build a single route filter chain
+    //
+    // Order: path.and(global*).and(route*).and(method?).then(handler)
+    // Handler receives: (path_params, global_values, route_values)
     // ============================================
-    // The handler is attached with .then() so it receives all extracted values
-    // (path_params, global_values, route_values, method)
 
-    // With global middleware, method, path, route middleware
-    (@build_one [$($g:expr),+] [$($m:expr)?] [$($p:tt)*] [$($r:expr),+] $h:expr) => {{
+    (@build [$($g:expr),+] [$($m:expr)?] [$($p:tt)*] [$($r:expr),+] $h:expr) => {{
         $crate::path!($($p)*)
             $(.and($g))*
             $(.and($r))*
@@ -208,24 +219,21 @@ macro_rules! __svc {
             .then($h)
     }};
 
-    // With global middleware, method, path - no route middleware
-    (@build_one [$($g:expr),+] [$($m:expr)?] [$($p:tt)*] [] $h:expr) => {{
+    (@build [$($g:expr),+] [$($m:expr)?] [$($p:tt)*] [] $h:expr) => {{
         $crate::path!($($p)*)
             $(.and($g))*
             $(.and($m))?
             .then($h)
     }};
 
-    // With method, path, route middleware - no global
-    (@build_one [] [$($m:expr)?] [$($p:tt)*] [$($r:expr),+] $h:expr) => {{
+    (@build [] [$($m:expr)?] [$($p:tt)*] [$($r:expr),+] $h:expr) => {{
         $crate::path!($($p)*)
             $(.and($r))*
             $(.and($m))?
             .then($h)
     }};
 
-    // With method, path - no global, no route middleware
-    (@build_one [] [$($m:expr)?] [$($p:tt)*] [] $h:expr) => {{
+    (@build [] [$($m:expr)?] [$($p:tt)*] [] $h:expr) => {{
         $crate::path!($($p)*)
             $(.and($m))?
             .then($h)
