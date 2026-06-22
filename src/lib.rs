@@ -92,6 +92,7 @@ mod error;
 mod filter;
 pub mod filters;
 mod generic;
+pub mod macros;
 pub mod redirect;
 pub mod reject;
 pub mod reply;
